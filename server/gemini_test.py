@@ -35,7 +35,8 @@ while True:
     try:
         interaction = client.interactions.create(
             model="gemini-3.5-flash-lite",
-            input=user_question
+            input=user_question,
+            max_output_tokens=200
         )
 
         print("\nGemini:", interaction.output_text, "\n")
