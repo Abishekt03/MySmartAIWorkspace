@@ -11,9 +11,12 @@ function App() {
   const [activeTab, setActiveTab] = useState("chat");
   const [selectedFile, setSelectedFile] = useState(null);
   const [uploadMessage, setUploadMessage] = useState("");
-
+  const [documents, setDocuments] = useState([]);
+  const [documentsLoading, setDocumentsLoading] = useState(false);
+  const [updatingDocumentId, setUpdatingDocumentId] = useState(null);
   const bottomRef = useRef(null);
   const fileInputRef = useRef(null);
+  const updateFileRef = useRef(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({
@@ -27,18 +30,28 @@ function App() {
 
     if (!userQuestion || loading) return;
 
-    setMessages((prev) => [...prev, { role: "user", content: userQuestion }]);
+    // Display user's question
+    setMessages((prev) => [
+      ...prev,
+      {
+        role: "user",
+        content: userQuestion,
+      },
+    ]);
 
     setQuestion("");
     setLoading(true);
 
     try {
+      // Send question to FastAPI
       const response = await fetch(`${API_URL}/ask`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ question: userQuestion }),
+        body: JSON.stringify({
+          question: userQuestion,
+        }),
       });
 
       if (!response.ok) {
@@ -47,14 +60,17 @@ function App() {
 
       const data = await response.json();
 
+      // Display AI answer and sources
       setMessages((prev) => [
         ...prev,
         {
           role: "assistant",
           content: data.answer || "No answer was returned.",
+          sources: data.sources || [],
         },
       ]);
     } catch (error) {
+      // Display error message
       setMessages((prev) => [
         ...prev,
         {
@@ -78,13 +94,123 @@ function App() {
     setUploadMessage("");
   };
 
-  const handleUpload = () => {
+  const handleUpload = async () => {
     if (!selectedFile) return;
-    setUploadMessage(
-      "File selected successfully. Backend upload integration is coming next.",
-    );
-  };
 
+    setUploadMessage("Uploading and processing document...");
+
+    try {
+      const formData = new FormData();
+
+      formData.append("file", selectedFile);
+
+      const response = await fetch(`${API_URL}/upload`, {
+        method: "POST",
+        body: formData,
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Document upload failed.");
+      }
+
+      setUploadMessage(
+        `Successfully uploaded ${data.filename}. ${data.chunks_stored} chunks stored in ChromaDB.`,
+      );
+
+      setSelectedFile(null);
+
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+      await fetchDocuments();
+    } catch (error) {
+      setUploadMessage(`Error: ${error.message}`);
+    }
+  };
+  const fetchDocuments = async () => {
+    setDocumentsLoading(true);
+
+    try {
+      const response = await fetch(`${API_URL}/documents`);
+
+      if (!response.ok) {
+        throw new Error("Unable to fetch documents");
+      }
+
+      const data = await response.json();
+
+      setDocuments(data.documents || []);
+    } catch (error) {
+      console.error("Document fetch failed:", error);
+    } finally {
+      setDocumentsLoading(false);
+    }
+  };
+  useEffect(() => {
+    if (activeTab === "documents") {
+      fetchDocuments();
+    }
+  }, [activeTab]);
+  const handleDelete = async (documentId) => {
+    const confirmed = window.confirm(
+      "Are you sure you want to delete this document?",
+    );
+
+    if (!confirmed) return;
+
+    try {
+      const response = await fetch(
+        `${API_URL}/documents/${encodeURIComponent(documentId)}`,
+        {
+          method: "DELETE",
+        },
+      );
+
+      if (!response.ok) {
+        throw new Error("Failed to delete document.");
+      }
+
+      await fetchDocuments();
+    } catch (error) {
+      alert(error.message);
+    }
+  };
+  const handleUpdate = async (file) => {
+    if (!file || !updatingDocumentId) return;
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const response = await fetch(
+        `${API_URL}/documents/${encodeURIComponent(updatingDocumentId)}`,
+        {
+          method: "PUT",
+          body: formData,
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Document update failed.");
+      }
+
+      alert("Document updated successfully!");
+
+      await fetchDocuments();
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      setUpdatingDocumentId(null);
+
+      if (updateFileRef.current) {
+        updateFileRef.current.value = "";
+      }
+    }
+  };
   return (
     <div className="app-shell">
       {sidebarOpen && (
@@ -190,6 +316,17 @@ function App() {
                           {message.role === "user" ? "You" : "MySmartAI"}
                         </div>
                         <div className="message-text">{message.content}</div>
+                        {message.sources?.length > 0 && (
+                          <div className="message-sources">
+                            <strong>Sources:</strong>
+
+                            {message.sources.map((source, index) => (
+                              <span key={index} className="source-badge">
+                                📄 {source}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -246,6 +383,14 @@ function App() {
           </div>
         ) : (
           <section className="documents-page">
+            {/* Hidden input for updating existing documents */}
+            <input
+              type="file"
+              ref={updateFileRef}
+              accept=".pdf,.txt"
+              hidden
+              onChange={(e) => handleUpdate(e.target.files[0])}
+            />
             <div className="page-heading">
               <div className="eyebrow">KNOWLEDGE MANAGEMENT</div>
               <h1>Your Knowledge Base</h1>
@@ -281,7 +426,52 @@ function App() {
                 Browse files
               </button>
             </div>
+            <div className="documents-list-section">
+              <div className="documents-list-header">
+                <h3>Uploaded Documents</h3>
+                <span>{documents.length} documents</span>
+              </div>
 
+              {documentsLoading ? (
+                <p className="documents-empty">Loading documents...</p>
+              ) : documents.length === 0 ? (
+                <p className="documents-empty">No documents uploaded yet.</p>
+              ) : (
+                <div className="documents-list">
+                  {documents.map((document) => (
+                    <div key={document.document_id} className="document-item">
+                      <div className="document-file-icon">▤</div>
+
+                      <div className="document-info">
+                        <strong>{document.filename}</strong>
+                        <span>Indexed in Knowledge Base</span>
+                      </div>
+
+                      <div className="document-actions">
+                        <span className="document-status">Indexed</span>
+                        <button
+                          type="button"
+                          className="update-document-btn"
+                          onClick={() => {
+                            setUpdatingDocumentId(document.document_id);
+                            updateFileRef.current?.click();
+                          }}
+                        >
+                          Update
+                        </button>
+                        <button
+                          type="button"
+                          className="delete-document-btn"
+                          onClick={() => handleDelete(document.document_id)}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
             {selectedFile && (
               <div className="selected-file">
                 <div>
