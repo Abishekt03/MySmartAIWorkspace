@@ -14,8 +14,10 @@ client = genai.Client(
 )
 
 # Connect to existing ChromaDB
+CHROMA_PATH = os.getenv("CHROMA_PATH", "./chroma_data")
+
 chroma = chromadb.PersistentClient(
-    path="./chroma_data"
+    path=CHROMA_PATH
 )
 
 collection = chroma.get_collection(
@@ -130,20 +132,10 @@ def generate_rag_answer(question: str) -> str:
         reverse=True
     )
 
-       # Display hybrid search results
-    print("\n===== HYBRID SEARCH RESULTS =====")
 
     for chunk_id in ranked_ids[:6]:
         document, metadata = chunk_data[chunk_id]
 
-        print(
-            metadata.get("filename") if metadata else "Unknown",
-            "| RRF Score:", round(rrf_scores[chunk_id], 5),
-            "| Chunk ID:", chunk_id
-        )
-
-    # Count retrieved chunks per document
-    print("\n===== DOCUMENT DISTRIBUTION =====")
 
     document_counts = {}
 
@@ -173,7 +165,6 @@ def generate_rag_answer(question: str) -> str:
             "| Chunk ID:", chunk_id
         )
 
-    print("\n===== KEYWORD SEARCH RESULTS =====")
 
     for chunk_id, document, metadata, score in keyword_matches[:6]:
         print(
@@ -212,8 +203,6 @@ def generate_rag_answer(question: str) -> str:
             if source not in sources:
                 sources.append(source)
 
-    # Check filtered documents
-    print("Documents After Filtering:", retrieved_documents)
 
     # Return early if no relevant documents exist
     if not ranked_ids:
@@ -248,8 +237,6 @@ def generate_rag_answer(question: str) -> str:
     # Create context for Gemini
     context = "\n\n".join(hybrid_documents)
 
-    print("\n===== HYBRID CONTEXT =====")
-    print(context)
 
     # Step 4: Prepare prompt
     prompt = f"""

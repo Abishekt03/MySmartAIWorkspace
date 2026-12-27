@@ -1,12 +1,15 @@
 
 import logging
-
+import os
 from fastapi import File, UploadFile
 from server.ingest_documents import ingest_document
+from server.ingest_documents import upload_to_gcs
+import hashlib
 from server.ingest_documents import collection
 from server.ingest_documents import delete_document
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
+from server.auth_service import verify_firebase_token
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 from server.rag_service import generate_rag_answer
@@ -16,13 +19,29 @@ logger = logging.getLogger(__name__)
 app = FastAPI()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "https://mysmartaiworkspace.web.app",
+    ],
     allow_credentials=False,
-    allow_methods=["POST", "GET", "PUT", "DELETE"],
-    allow_headers=["Content-Type"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=[
+        "Content-Type",
+        "Authorization",
+    ],
 )
 
+def require_document_writes():
+    enabled = os.getenv(
+        "ENABLE_DOCUMENT_WRITES", "false"
+    ).lower() == "true"
 
+    if not enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="Document modifications are disabled."
+        )
 class QuestionRequest(BaseModel):
     question: str
 
@@ -33,7 +52,10 @@ def home():
 
 
 @app.post("/ask")
-def ask_question(request: QuestionRequest):
+def ask_question(
+    request: QuestionRequest,
+    user=Depends(verify_firebase_token)
+):
 
     try:
         result = generate_rag_answer(request.question)
@@ -51,8 +73,17 @@ def ask_question(request: QuestionRequest):
         status_code=500,
         detail="Unable to generate AI response."
     )
-@app.post("/upload")
-async def upload_document(file: UploadFile = File(...)):
+@app.post(
+    "/upload",
+    dependencies=[
+        Depends(verify_firebase_token),
+        Depends(require_document_writes)
+    ]
+)
+async def upload_document(
+    file: UploadFile = File(...),
+    user=Depends(verify_firebase_token)
+):
     try:
         if not file.filename:
             raise HTTPException(
@@ -76,8 +107,26 @@ async def upload_document(file: UploadFile = File(...)):
                 detail="File exceeds the 10 MB limit."
             )
 
-        # Extract, embed and store
-        result = ingest_document(file.filename, file_bytes)
+        # Generate the same document ID used by ChromaDB
+        document_id = hashlib.sha256(
+            file.filename.encode("utf-8")
+        ).hexdigest()[:16]
+
+        # Store original document in GCS
+        gcs_path = upload_to_gcs(
+            filename=file.filename,
+            file_bytes=file_bytes,
+            document_id=document_id
+        )
+
+        # Extract, embed and store in ChromaDB
+        result = ingest_document(
+            filename=file.filename,
+            file_bytes=file_bytes,
+            document_id=document_id
+        )
+
+        result["gcs_path"] = gcs_path
 
         return result
 
@@ -101,7 +150,9 @@ async def upload_document(file: UploadFile = File(...)):
         await file.close()
 
 @app.get("/documents")
-def get_documents():
+def get_documents(
+    user=Depends(verify_firebase_token)
+):
     try:
         results = collection.get(
             include=["metadatas"]
@@ -130,8 +181,17 @@ def get_documents():
             status_code=500,
             detail="Unable to retrieve documents."
         )
-@app.delete("/documents/{document_id}")
-def remove_document(document_id: str):
+@app.delete(
+    "/documents/{document_id}",
+    dependencies=[
+        Depends(verify_firebase_token),
+        Depends(require_document_writes)
+    ]
+)
+def remove_document(
+    document_id: str,
+    user=Depends(verify_firebase_token)
+):
     try:
         return delete_document(document_id)
 
@@ -147,11 +207,19 @@ def remove_document(document_id: str):
             detail="Unable to delete document."
         )
 
-@app.put("/documents/{document_id}")
+@app.put(
+    "/documents/{document_id}",
+    dependencies=[
+        Depends(verify_firebase_token),
+        Depends(require_document_writes)
+    ]
+)
 async def update_document(
     document_id: str,
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
+    user=Depends(verify_firebase_token)
 ):
+
     try:
         existing = collection.get(
             where={"document_id": document_id}

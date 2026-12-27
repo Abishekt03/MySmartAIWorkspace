@@ -6,7 +6,7 @@ import chromadb
 from dotenv import load_dotenv
 from google import genai
 from pypdf import PdfReader
-
+from google.cloud import storage
 load_dotenv()
 
 client = genai.Client(
@@ -18,7 +18,24 @@ EMBEDDING_MODEL = os.getenv(
     "gemini-embedding-001"
 )
 
-chroma = chromadb.PersistentClient(path="./chroma_data")
+CHROMA_PATH = os.getenv("CHROMA_PATH", "./chroma_data")
+GCS_BUCKET_NAME = os.getenv("GCS_BUCKET_NAME")
+
+def upload_to_gcs(filename: str, file_bytes: bytes, document_id: str):
+    if not GCS_BUCKET_NAME:
+        raise ValueError("GCS_BUCKET_NAME is not configured.")
+
+    storage_client = storage.Client()
+    bucket = storage_client.bucket(GCS_BUCKET_NAME)
+
+    blob = bucket.blob(f"documents/{document_id}/{filename}")
+    blob.upload_from_string(file_bytes)
+
+    return blob.name
+
+chroma = chromadb.PersistentClient(
+    path=CHROMA_PATH
+)
 
 collection = chroma.get_or_create_collection(
     name="company_policies"
@@ -149,15 +166,18 @@ def ingest_document(
         metadatas=metadata
     )
     # Remove old chunks only after new chunks are stored
-    collection.delete(
-        ids=[
-            old_id
-            for old_id in collection.get(
-                where={"document_id": document_id}
-            )["ids"]
-            if old_id not in ids
-        ]
-    )
+    # Find previous chunks belonging to this document
+    old_ids = [
+        old_id
+        for old_id in collection.get(
+            where={"document_id": document_id}
+        )["ids"]
+        if old_id not in ids
+    ]
+
+    # Delete only when previous chunks exist
+    if old_ids:
+        collection.delete(ids=old_ids)
     return {
         "filename": filename,
         "chunks_stored": len(chunks),

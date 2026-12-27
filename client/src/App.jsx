@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from "react";
 import "./App.css";
-
-const API_URL = "http://127.0.0.1:8000";
+import { auth, googleProvider } from "./firebase";
+import { signInWithPopup, signOut, onAuthStateChanged } from "firebase/auth";
+const API_URL = import.meta.env.VITE_API_URL;
 
 function App() {
   const [question, setQuestion] = useState("");
@@ -17,6 +18,30 @@ function App() {
   const bottomRef = useRef(null);
   const fileInputRef = useRef(null);
   const updateFileRef = useRef(null);
+  const [user, setUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  const handleLogin = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      console.error("Login failed:", error);
+      alert("Google login failed. Please try again.");
+    }
+  };
+
+  const handleLogout = async () => {
+    await signOut(auth);
+  };
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({
@@ -48,6 +73,7 @@ function App() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...(await getAuthHeaders()),
         },
         body: JSON.stringify({
           question: userQuestion,
@@ -133,7 +159,9 @@ function App() {
     setDocumentsLoading(true);
 
     try {
-      const response = await fetch(`${API_URL}/documents`);
+      const response = await fetch(`${API_URL}/documents`, {
+        headers: await getAuthHeaders(),
+      });
 
       if (!response.ok) {
         throw new Error("Unable to fetch documents");
@@ -165,6 +193,7 @@ function App() {
         `${API_URL}/documents/${encodeURIComponent(documentId)}`,
         {
           method: "DELETE",
+          headers: await getAuthHeaders(),
         },
       );
 
@@ -188,6 +217,7 @@ function App() {
         `${API_URL}/documents/${encodeURIComponent(updatingDocumentId)}`,
         {
           method: "PUT",
+          headers: await getAuthHeaders(),
           body: formData,
         },
       );
@@ -211,6 +241,37 @@ function App() {
       }
     }
   };
+
+  const getAuthHeaders = async () => {
+    const currentUser = auth.currentUser;
+
+    if (!currentUser) {
+      throw new Error("Please sign in first.");
+    }
+
+    const token = await currentUser.getIdToken();
+
+    return {
+      Authorization: `Bearer ${token}`,
+    };
+  };
+
+  if (authLoading) {
+    return <div className="auth-loading">Loading...</div>;
+  }
+
+  if (!user) {
+    return (
+      <div className="login-page">
+        <div className="login-card">
+          <h1>MySmartAIWorkspace</h1>
+          <p>Your intelligent knowledge companion</p>
+
+          <button onClick={handleLogin}>Continue with Google</button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="app-shell">
       {sidebarOpen && (
@@ -223,6 +284,9 @@ function App() {
           <div>
             <strong>MySmartAI</strong>
             <span>Workspace</span>
+            <button onClick={handleLogout} className="logout-btn">
+              Sign Out
+            </button>
           </div>
         </div>
 
