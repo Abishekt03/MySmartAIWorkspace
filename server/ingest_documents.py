@@ -38,26 +38,64 @@ def extract_text(filename: str, file_bytes: bytes) -> str:
     raise ValueError("Only PDF and TXT files are supported.")
 
 
-def split_text(text: str, chunk_size: int = 1000, overlap: int = 150):
-    text = " ".join(text.split())
+def split_text(text: str, chunk_size: int = 800, overlap: int = 100):
 
-    if not text:
-        return []
+    # Preserve paragraph boundaries
+    paragraphs = [
+        paragraph.strip()
+        for paragraph in text.split("\n")
+        if paragraph.strip()
+    ]
 
     chunks = []
-    step = chunk_size - overlap
+    current_chunk = ""
 
-    for start in range(0, len(text), step):
-        chunk = text[start:start + chunk_size]
+    for paragraph in paragraphs:
 
-        if chunk:
-            chunks.append(chunk)
+        # Handle paragraphs larger than the chunk size
+        if len(paragraph) > chunk_size:
 
-        if start + chunk_size >= len(text):
-            break
+            if current_chunk:
+                chunks.append(current_chunk.strip())
+                current_chunk = ""
+
+            step = chunk_size - overlap
+
+            for start in range(0, len(paragraph), step):
+                piece = paragraph[start:start + chunk_size]
+
+                if piece:
+                    chunks.append(piece)
+
+                if start + chunk_size >= len(paragraph):
+                    break
+
+            continue
+
+        # Add paragraph if it fits
+        if len(current_chunk) + len(paragraph) + 1 <= chunk_size:
+
+            current_chunk += (
+                "\n" + paragraph if current_chunk else paragraph
+            )
+
+        else:
+            # Store completed chunk
+            chunks.append(current_chunk.strip())
+
+            # Start next chunk with overlap
+            previous_text = current_chunk[-overlap:]
+
+            current_chunk = previous_text + "\n" + paragraph
+
+            # Prevent overlap from exceeding the chunk size
+            if len(current_chunk) > chunk_size:
+                current_chunk = paragraph
+
+    if current_chunk:
+        chunks.append(current_chunk.strip())
 
     return chunks
-
 
 def ingest_document(
     filename: str,
@@ -85,9 +123,15 @@ def ingest_document(
     embeddings = [item.values for item in response.embeddings]
 
     # Remove previous chunks for this document
-    collection.delete(where={"document_id": document_id})
+    # Generate unique IDs for the new version
+    import uuid
 
-    ids = [f"{document_id}_{index}" for index in range(len(chunks))]
+    version = uuid.uuid4().hex[:8]
+
+    ids = [
+        f"{document_id}_{version}_{index}"
+        for index in range(len(chunks))
+    ]
 
     metadata = [
         {
@@ -104,7 +148,16 @@ def ingest_document(
         embeddings=embeddings,
         metadatas=metadata
     )
-
+    # Remove old chunks only after new chunks are stored
+    collection.delete(
+        ids=[
+            old_id
+            for old_id in collection.get(
+                where={"document_id": document_id}
+            )["ids"]
+            if old_id not in ids
+        ]
+    )
     return {
         "filename": filename,
         "chunks_stored": len(chunks),
